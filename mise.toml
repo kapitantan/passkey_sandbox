@@ -1,0 +1,4 @@
+[tools]
+postgres = "17"
+node = "26"
+yarn = "4.19.0"
