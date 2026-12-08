@@ -24,7 +24,12 @@ const toCreationOptions = (challengeResponse: RegisterChallengeResponse): Public
   },
   attestation: "none",//"indirect", "direct", "enterprise",
   rp: challengeResponse.rp,
-  excludeCredentials: challengeResponse.excludeCredentials.map(({ type, id, transports }) => ({ type, id: decodeBase64Url(id), transports })),
+  excludeCredentials: challengeResponse.excludeCredentials.map(({ type, id, transports }) => ({
+    type,
+    id: decodeBase64Url(id),
+    // lib.dom の AuthenticatorTransport に "smart-card" が無い。未知の値はブラウザが無視する仕様なのでそのまま渡す
+    transports: transports as AuthenticatorTransport[] | undefined,
+  })),
   pubKeyCredParams: challengeResponse.pubKeyCredParams,
   timeout: challengeResponse.timeout,
   user: {
@@ -279,17 +284,6 @@ function Login() {
             })
         console.log('publicKeyCredential: ', publicKeyCredential)
 
-        const clientData = JSON.parse(new TextDecoder().decode(publicKeyCredential?.response.clientDataJSON))
-        console.log('clientDataJSON: ',clientData)
-
-        const res = publicKeyCredential?.response
-        console.log('response.attestationObject: ',    new Uint8Array(res.attestationObject))
-        console.log('response.getAuthenticatorData():',new Uint8Array(res.getAuthenticatorData()))
-        console.log('response.getPublicKey():',        new Uint8Array(res?.getPublicKey() ?? new ArrayBuffer(0)))
-        console.log('response.getPublicKeyAlgorithm():',res.getPublicKeyAlgorithm())
-        console.log('response.getTransports():',        res.getTransports())
-
-
         if (!publicKeyCredential) {
             setRegisterDebugItems([
                 { variable: 'challenge', type: 'string', value: challengeResponse.challenge },
@@ -299,6 +293,14 @@ function Login() {
             return
         }
         const registrationCredential = publicKeyCredential as PublicKeyCredential
+
+        const res = registrationCredential.response as AuthenticatorAttestationResponse
+        console.log('clientDataJSON: ', JSON.parse(new TextDecoder().decode(res.clientDataJSON)))
+        console.log('response.attestationObject: ',    new Uint8Array(res.attestationObject))
+        console.log('response.getAuthenticatorData():',new Uint8Array(res.getAuthenticatorData()))
+        console.log('response.getPublicKey():',        new Uint8Array(res.getPublicKey() ?? new ArrayBuffer(0)))
+        console.log('response.getPublicKeyAlgorithm():',res.getPublicKeyAlgorithm())
+        console.log('response.getTransports():',        res.getTransports())
 
         //パスキー登録API
         const registerResponse = await fetch('/api/register', {

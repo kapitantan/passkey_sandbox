@@ -86,7 +86,7 @@ export const  verifyPasskeyRegistration = async (
   const { aaguid, credentialID, credentialPublicKey, extensionsData } = parsedAuthData;
   console.log('aaguid: ', aaguid ? convertAAGUIDToString(aaguid) : undefined);
   console.log('credentialId: ', readableBytes(credentialID));
-  console.log('credentialPublicKey: ', decodeCredentialPublicKey(credentialPublicKey));
+  console.log('credentialPublicKey: ', credentialPublicKey ? decodeCredentialPublicKey(credentialPublicKey) : undefined);
   console.log('extensionsData: ', extensionsData);
   // console.log(parsedAuthData);
 
