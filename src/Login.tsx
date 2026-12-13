@@ -2,7 +2,7 @@
 // const decodeBase64Url = (value: Base64URLString): Uint8Array<ArrayBuffer> => Uint8Array.from(base64url.toBuffer(value))
 import type { RegisterChallengeResponse } from './models'
 import { Buffer } from 'buffer'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import PasskeyDeleteButton from './PasskeyDeleteButton'
 
 
@@ -58,7 +58,7 @@ type RawPasskey = {
     credentialId: string
     userId: string
     username: string
-    publicKey?: { type?: string; data?: number[] } | string | null
+    publicKey?: { type?: string; data?: number[] } | Record<string, number> | string | null
     createdAt?: string
 }
 
@@ -85,6 +85,12 @@ const formatPublicKey = (publicKey: RawPasskey['publicKey']): string => {
 
     if (publicKey.type === 'Buffer' && Array.isArray(publicKey.data)) {
         return `${publicKey.data.length} bytes`
+    }
+
+    // Prisma returns Bytes as a Uint8Array, serialized into numeric keys by JSON.
+    const bytes = Object.entries(publicKey)
+    if (bytes.length > 0 && bytes.every(([key, byte], index) => key === String(index) && typeof byte === 'number')) {
+        return `${bytes.length} bytes`
     }
 
     return '-'
@@ -188,41 +194,191 @@ const getArgumentSnippet = `navigator.credentials.get({
     },
 })`
 
+function useServerRecords<T>(resource: 'challenges' | 'passkeys') {
+    const [items, setItems] = useState<T[] | null>(null)
+    const [isLoading, setIsLoading] = useState(true)
+    const [hasError, setHasError] = useState(false)
+    const request = useRef<AbortController | null>(null)
+
+    const refresh = useCallback(async () => {
+        request.current?.abort()
+        const controller = new AbortController()
+        request.current = controller
+        setIsLoading(true)
+        setHasError(false)
+
+        try {
+            const response = await fetch(`/api/${resource}`, { signal: controller.signal })
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+
+            const data = await response.json()
+            if (!Array.isArray(data[resource])) throw new Error(`Missing ${resource} list`)
+            if (!controller.signal.aborted) setItems(data[resource])
+        } catch {
+            if (!controller.signal.aborted) setHasError(true)
+        } finally {
+            if (!controller.signal.aborted) setIsLoading(false)
+        }
+    }, [resource])
+
+    useEffect(() => {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- Loading state also covers manual refreshes and auth actions.
+        void refresh()
+        return () => request.current?.abort()
+    }, [refresh])
+
+    return { items, isLoading, hasError, refresh }
+}
+
+function RecordStatus({ items, isLoading, hasError, name }: {
+    items: unknown[] | null
+    isLoading: boolean
+    hasError: boolean
+    name: string
+}) {
+    return (
+        <div role="status" className="record-status">
+            {isLoading && items === null && <p>Loading {name}…</p>}
+            {hasError && (
+                <p className="record-error">
+                    Could not load {name}. {items === null ? 'Use Refresh to retry.' : 'Showing the last loaded list.'}
+                </p>
+            )}
+            {items?.length === 0 && !hasError && <p>No {name}.</p>}
+        </div>
+    )
+}
+
+function ChallengeExpiry({ expiredAt, now }: { expiredAt?: string; now: number }) {
+    const expires = expiredAt ? Date.parse(expiredAt) : NaN
+    if (!Number.isFinite(expires)) return <span>{formatDate(expiredAt)}</span>
+
+    const seconds = Math.ceil((expires - now) / 1000)
+    const remaining = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+
+    return (
+        <>
+            <time className="record-date" dateTime={expiredAt}>{formatDate(expiredAt)}</time>
+            <span className={`expiry ${seconds > 0 ? 'expiry-active' : 'expiry-expired'}`}>
+                {seconds > 0 ? `Expires in ${remaining}` : 'Expired'}
+            </span>
+        </>
+    )
+}
+
+function ChallengeTable({ challenges }: { challenges: RawChallenge[] }) {
+    const [now, setNow] = useState(Date.now)
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 1000)
+        return () => window.clearInterval(timer)
+    }, [])
+
+    return (
+        <table className="passkey-table" role="table" aria-labelledby="challenges-title">
+            <thead className="visually-hidden">
+                <tr><th scope="col">username</th><th scope="col">challenge</th><th scope="col">expiredAt</th></tr>
+            </thead>
+            <tbody role="rowgroup">
+                {challenges.map((item) => (
+                    <tr key={item.challenge} role="row" className="record challenge-record">
+                        <td role="cell" className="record-user">
+                            <span className="field-label" aria-hidden="true">Username</span>
+                            <strong>{item.username || '-'}</strong>
+                        </td>
+                        <td role="cell" className="record-identifier">
+                            <span className="field-label" aria-hidden="true">Challenge</span>
+                            <code>{item.challenge}</code>
+                        </td>
+                        <td role="cell" className="record-timestamp">
+                            <span className="field-label" aria-hidden="true">Expires at</span>
+                            <ChallengeExpiry expiredAt={item.expiredAt} now={now} />
+                        </td>
+                    </tr>
+                ))}
+            </tbody>
+        </table>
+    )
+}
+
+function PasskeyTable({ passkeys, onDeleted }: {
+    passkeys: RawPasskey[]
+    onDeleted: () => Promise<void>
+}) {
+    return (
+        <table className="passkey-table" role="table" aria-labelledby="passkeys-title">
+            <thead className="visually-hidden">
+                <tr>
+                    <th scope="col">username</th><th scope="col">userId</th><th scope="col">credentialId</th>
+                    <th scope="col">publicKey</th><th scope="col">createdAt</th>
+                    <th scope="col">Actions</th>
+                </tr>
+            </thead>
+            <tbody role="rowgroup">
+                {passkeys.map((passkey) => (
+                    <tr key={passkey.credentialId} role="row" className="record passkey-record">
+                        <td role="cell" className="record-user">
+                            <span className="field-label" aria-hidden="true">Username</span>
+                            <strong>{passkey.username}</strong>
+                        </td>
+                        <td role="cell">
+                            <span className="field-label" aria-hidden="true">User ID</span>
+                            <code>{passkey.userId}</code>
+                        </td>
+                        <td role="cell" className="record-identifier">
+                            <span className="field-label" aria-hidden="true">Credential ID</span>
+                            <code>{passkey.credentialId}</code>
+                        </td>
+                        <td role="cell">
+                            <span className="field-label" aria-hidden="true">Public key</span>
+                            <span>{formatPublicKey(passkey.publicKey)}</span>
+                        </td>
+                        <td role="cell" className="record-timestamp">
+                            <span className="field-label" aria-hidden="true">Registered at</span>
+                            <span className="record-date">{formatDate(passkey.createdAt)}</span>
+                        </td>
+                        <td role="cell">
+                            <PasskeyDeleteButton
+                                credentialId={passkey.credentialId}
+                                username={passkey.username}
+                                onDeleted={onDeleted}
+                            />
+                        </td>
+                    </tr>
+                ))}
+            </tbody>
+        </table>
+    )
+}
+
+function DebugOutput({ name, items }: { name: string; items: DebugItem[] }) {
+    return (
+        <section className="debug-section" aria-labelledby={`${name}-output`}>
+            <h3 id={`${name}-output`} className="debug-title">{name} output</h3>
+            {items.length === 0 && <p className="debug-empty">No output yet.</p>}
+            {items.map((item) => (
+                <div className="debug-row" key={item.variable}>
+                    <div className="debug-meta">{item.variable} <span>{item.type}</span></div>
+                    <pre className="debug-value">{item.value}</pre>
+                </div>
+            ))}
+        </section>
+    )
+}
 
 function Login() {
     const [username, setUsername] = useState('')
-    const [challenges, setChallenges] = useState<RawChallenge[]>([])
-    const [passkeys, setPasskeys] = useState<RawPasskey[]>([])
+    const challengeRecords = useServerRecords<RawChallenge>('challenges')
+    const passkeyRecords = useServerRecords<RawPasskey>('passkeys')
+    const { items: challenges, refresh: fetchChallenges } = challengeRecords
+    const { items: passkeys, refresh: fetchPasskeys } = passkeyRecords
     const [registerDebugItems, setRegisterDebugItems] = useState<DebugItem[]>([])
     const [loginDebugItems, setLoginDebugItems] = useState<DebugItem[]>([])
     const [isDeletingChallenges, setIsDeletingChallenges] = useState(false)
-
-    const fetchPasskeys = async () => {
-        const response = await fetch('/api/passkeys', {
-            method: 'GET',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-        })
-
-        const data = await response.json()
-        setPasskeys(data.passkeys ?? [])
-    }
-
-    const fetchChallenges = async () => {
-        const response = await fetch('/api/challenges', {
-            method: 'GET',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-        })
-
-        const data = await response.json()
-        setChallenges(data.challenges ?? [])
-    }
+    const [challengeDeleteError, setChallengeDeleteError] = useState(false)
 
     const handleDeleteChallenges = async () => {
         setIsDeletingChallenges(true)
+        setChallengeDeleteError(false)
         try {
             const response = await fetch('/api/challenges', {
                 method: 'DELETE',
@@ -236,18 +392,12 @@ function Login() {
             }
 
             await fetchChallenges()
-        } catch (error) {
-            console.error(error)
-            alert('challenge deletion failed')
+        } catch {
+            setChallengeDeleteError(true)
         } finally {
             setIsDeletingChallenges(false)
         }
     }
-
-    useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- State updates occur only after both fetch promises yield.
-        void Promise.all([fetchPasskeys(), fetchChallenges()])
-    }, [])
 
     // health check
     const handleHealthClick = async () => {
@@ -418,137 +568,98 @@ function Login() {
         }
     }
 
+    const isRefreshing = challengeRecords.isLoading || passkeyRecords.isLoading
+
     return (
-        <>
-            <h1 className="login-title">login</h1>
-            <div className="login-layout">
-                <div className="button-container">
-                    <button onClick={handleHealthClick}>health</button>
-                    <div className="register-container">
-                        <form onSubmit={(e) => {
-                            e.preventDefault()
-                            handleCustomRegisterClick()
-                        }}>
-                        <button type="submit">passkey register</button>
-                        <input 
-                            type="text" 
-                            id="username" 
-                            name="username" 
-                            value={username} 
-                            onChange={(e) => 
-                                setUsername(e.target.value)
-                            } 
+        <main className="login-layout">
+            <header className="page-header">
+                <h1 className="login-title">Passkey Sandbox</h1>
+                <button type="button" className="quiet-button" onClick={handleHealthClick}>health</button>
+            </header>
+
+            <div className="button-container">
+                <form className="register-container" onSubmit={(event) => {
+                    event.preventDefault()
+                    void handleCustomRegisterClick()
+                }}>
+                    <div className="username-field">
+                        <label htmlFor="username">Username</label>
+                        <input
+                            type="text"
+                            id="username"
+                            name="username"
+                            value={username}
+                            onChange={(event) => setUsername(event.target.value)}
                             required
                         />
-                        </form>
                     </div>
-                    <button onClick={handleCustomPasskeyLogin}>passkey login</button>
-                    <div className="debug-panel">
-                        <div className="debug-section">
-                            <div className="debug-title">register output</div>
-                            {registerDebugItems.length === 0 && <div className="debug-empty">no output yet</div>}
-                            {registerDebugItems.map((item) => (
-                                <div className="debug-row" key={`register-${item.variable}`}>
-                                    <div className="debug-meta">{item.variable} : {item.type}</div>
-                                    <pre className="debug-value">{item.value}</pre>
-                                </div>
-                            ))}
-                        </div>
-                        <div className="debug-section">
-                            <div className="debug-title">login output</div>
-                            {loginDebugItems.length === 0 && <div className="debug-empty">no output yet</div>}
-                            {loginDebugItems.map((item) => (
-                                <div className="debug-row" key={`login-${item.variable}`}>
-                                    <div className="debug-meta">{item.variable} : {item.type}</div>
-                                    <pre className="debug-value">{item.value}</pre>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                    <div className="snippet-panel">
-                        <pre className="snippet-block">{createArgumentSnippet}</pre>
-                        <pre className="snippet-block">{getArgumentSnippet}</pre>
-                    </div>
-                </div>
+                    <button type="submit" className="primary-button">passkey register</button>
+                </form>
+                <button type="button" onClick={handleCustomPasskeyLogin}>passkey login</button>
+            </div>
 
+            <section aria-labelledby="records-title">
+                <div className="section-header">
+                    <h2 id="records-title">Server records</h2>
+                    <button
+                        type="button"
+                        className="quiet-button"
+                        disabled={isRefreshing}
+                        onClick={() => void Promise.all([fetchChallenges(), fetchPasskeys()])}
+                    >
+                        {isRefreshing ? 'Refreshing…' : 'Refresh'}
+                    </button>
+                </div>
                 <div className="passkey-table-panel">
-                    <div className="table-group">
-                        <div className="table-title-row">
-                            <div className="table-title">challenge table</div>
+                    <section className="table-group" aria-labelledby="challenges-title">
+                        <header className="table-title-row">
+                            <h3 className="table-title" id="challenges-title">
+                                Challenges
+                                {challenges !== null && <span className="record-count">{challenges.length}</span>}
+                            </h3>
                             <button
                                 type="button"
+                                className="danger-button"
                                 onClick={handleDeleteChallenges}
-                                disabled={isDeletingChallenges || challenges.length === 0}
+                                disabled={isDeletingChallenges || challengeRecords.isLoading || !challenges?.length}
                             >
                                 {isDeletingChallenges ? 'deleting...' : 'delete all'}
                             </button>
-                        </div>
-                        <table className="passkey-table">
-                            <thead>
-                                <tr>
-                                    <th>username</th>
-                                    <th>challenge</th>
-                                    <th>expiredAt</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {challenges.length === 0 && (
-                                    <tr>
-                                        <td colSpan={3}>no challenges</td>
-                                    </tr>
-                                )}
-                                {challenges.map((item) => (
-                                    <tr key={item.challenge}>
-                                        <td>{item.username || '-'}</td>
-                                        <td>{item.challenge}</td>
-                                        <td>{formatDate(item.expiredAt)}</td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-
-                    <div className="table-group">
-                        <div className="table-title">passkey table</div>
-                    <table className="passkey-table">
-                        <thead>
-                            <tr>
-                                <th>username</th>
-                                <th>userId</th>
-                                <th>credentialId</th>
-                                <th>publicKey</th>
-                                <th>createdAt</th>
-                                <th>Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {passkeys.length === 0 && (
-                                <tr>
-                                    <td colSpan={6}>no passkeys</td>
-                                </tr>
-                            )}
-                            {passkeys.map((passkey) => (
-                                <tr key={passkey.credentialId}>
-                                    <td>{passkey.username}</td>
-                                    <td>{passkey.userId}</td>
-                                    <td>{passkey.credentialId}</td>
-                                    <td>{formatPublicKey(passkey.publicKey)}</td>
-                                    <td>{formatDate(passkey.createdAt)}</td>
-                                    <td>
-                                        <PasskeyDeleteButton
-                                            credentialId={passkey.credentialId}
-                                            username={passkey.username}
-                                            onDeleted={fetchPasskeys}
-                                        />
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    </div>
+                        </header>
+                        <RecordStatus {...challengeRecords} name="challenges" />
+                        {challengeDeleteError && <p className="record-error delete-error" role="alert">Could not delete challenges.</p>}
+                        {!!challenges?.length && <ChallengeTable challenges={challenges} />}
+                    </section>
+                    <section className="table-group" aria-labelledby="passkeys-title">
+                        <header className="table-title-row">
+                            <h3 className="table-title" id="passkeys-title">
+                                Passkeys
+                                {passkeys !== null && <span className="record-count">{passkeys.length}</span>}
+                            </h3>
+                        </header>
+                        <RecordStatus {...passkeyRecords} name="passkeys" />
+                        {!!passkeys?.length && <PasskeyTable passkeys={passkeys} onDeleted={fetchPasskeys} />}
+                    </section>
                 </div>
-            </div>
-        </>
+            </section>
+
+            <section aria-labelledby="output-title">
+                <div className="section-header">
+                    <h2 id="output-title">WebAuthn output</h2>
+                </div>
+                <div className="debug-panel">
+                    <DebugOutput name="register" items={registerDebugItems} />
+                    <DebugOutput name="login" items={loginDebugItems} />
+                </div>
+                <details className="snippet-panel">
+                    <summary>Credentials API examples</summary>
+                    <div className="snippet-grid">
+                        <pre className="snippet-block">{createArgumentSnippet}</pre>
+                        <pre className="snippet-block">{getArgumentSnippet}</pre>
+                    </div>
+                </details>
+            </section>
+        </main>
     )
 }
 
