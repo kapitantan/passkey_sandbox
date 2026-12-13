@@ -3,6 +3,7 @@
 import type { RegisterChallengeResponse } from './models'
 import { Buffer } from 'buffer'
 import { useEffect, useState } from 'react'
+import PasskeyDeleteButton from './PasskeyDeleteButton'
 
 
 const decodeBase64Url = (value: Base64URLString): Uint8Array<ArrayBuffer> => {
@@ -517,12 +518,13 @@ function Login() {
                                 <th>credentialId</th>
                                 <th>publicKey</th>
                                 <th>createdAt</th>
+                                <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
                             {passkeys.length === 0 && (
                                 <tr>
-                                    <td colSpan={5}>no passkeys</td>
+                                    <td colSpan={6}>no passkeys</td>
                                 </tr>
                             )}
                             {passkeys.map((passkey) => (
@@ -532,6 +534,13 @@ function Login() {
                                     <td>{passkey.credentialId}</td>
                                     <td>{formatPublicKey(passkey.publicKey)}</td>
                                     <td>{formatDate(passkey.createdAt)}</td>
+                                    <td>
+                                        <PasskeyDeleteButton
+                                            credentialId={passkey.credentialId}
+                                            username={passkey.username}
+                                            onDeleted={fetchPasskeys}
+                                        />
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>

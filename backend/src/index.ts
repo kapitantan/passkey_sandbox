@@ -30,6 +30,12 @@ app.get("/api/passkeys", async (req, res) => {
   res.json({ passkeys });
 });
 
+// 資格情報 ID でパスキーを1件削除する。削除済みの ID でも再試行できる。
+app.delete("/api/passkeys/:credentialId", async (req, res) => {
+  await prisma.passkey.deleteMany({ where: { credentialId: req.params.credentialId } });
+  res.sendStatus(204);
+});
+
 // チャレンジ一覧取得
 app.get("/api/challenges", async (_req, res) => {
   const challenges = await prisma.challenge.findMany({
