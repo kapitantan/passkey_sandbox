@@ -13,6 +13,7 @@ dist
 dist-ssr
 *.local
 .tmp-passkey-slides/
+.playwright-cli/
 
 # Editor directories and files
 .vscode/*
